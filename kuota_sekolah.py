@@ -106,6 +106,12 @@ tampil = hasil.rename(columns={"npsn": "NPSN", "nama": "Nama sekolah", "jenjang"
 st.dataframe(tampil, hide_index=True, use_container_width=True, height=420,
              column_config={"Jumlah siswa": st.column_config.NumberColumn(format="%d"),
                             "Kuota siswa (eligible)": st.column_config.NumberColumn(format="%d")})
+with st.expander("💾 Simpan seluruh data agar tidak hilang"):
+    st.write(f"Data tersimpan saat ini: **{len(df):,}** sekolah dari **{df['kabupaten'].nunique()}** kabupaten/kota.".replace(",", "."))
+    st.caption("Di Streamlit Cloud, data yang diambil bisa hilang saat aplikasi restart. Unduh file ini, lalu unggah ke GitHub "
+               "(Add file → Upload files) dengan nama `data/kuota_sekolah.csv`, menimpa yang lama. Setelah itu data selalu ada.")
+    st.download_button("⬇️ Unduh seluruh data (kuota_sekolah.csv)", K.CSV.read_bytes() if K.CSV.exists() else b"",
+                       "kuota_sekolah.csv", "text/csv", type="primary", key="dl_semua")
 st.download_button("⬇️ Unduh hasil (CSV)", tampil.to_csv(index=False).encode("utf-8-sig"), "kuota_sekolah.csv", "text/csv")
 
 # ------------------------------------------------------------------ detail

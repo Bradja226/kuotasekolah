@@ -8,6 +8,7 @@ Kode provinsi berbentuk 020000 (Jawa Barat); kode kabupaten 020500 (Kab. Bogor).
 """
 import base64
 import json
+import random
 import re
 import time
 import urllib.request
@@ -34,19 +35,25 @@ PROVINSI = {
     "31": "Kepulauan Riau", "32": "Papua Barat", "33": "Sulawesi Barat", "34": "Kalimantan Utara"}
 
 
-def ambil(id_, n, coba=2, jeda=1.0, timeout=25):
-    """Ambil & urai satu respons. Mengembalikan objek JSON (dict/list)."""
+def ambil(id_, n, coba=5, jeda=1.5, timeout=40):
+    """Ambil & urai satu respons. Respons kosong (server membatasi permintaan) diulang dengan jeda yang makin lama."""
     url = BASE.format(id=id_, n=n)
     err = None
     for i in range(coba):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "X-Requested-With": "XMLHttpRequest"})
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
+                "X-Requested-With": "XMLHttpRequest", "Referer": "https://snpmb.id/snbp/kuota-sekolah",
+                "Accept": "*/*", "Accept-Language": "id,en;q=0.8"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
+                status = r.status
                 mentah = r.read().strip()
+            if not mentah:
+                raise ValueError(f"respons kosong (HTTP {status})")
             return urai(mentah)
         except Exception as e:  # noqa: BLE001
             err = e
-            time.sleep(jeda * (i + 1))
+            time.sleep(jeda * (2 ** i) + random.random())
     raise RuntimeError(f"Gagal mengambil {url}: {err}")
 
 
@@ -112,33 +119,42 @@ def ambil_kabupaten(kode_kab, prov, nama_kab):
     return [baris_sekolah(v, prov, nama_kab) for v in j.values() if isinstance(v, dict) and v.get("npsn")]
 
 
-def ambil_banyak(tugas, pekerja=8, progres=None):
-    """tugas = [(kode_kab, nama_provinsi, nama_kab)]. Berjalan paralel. Mengembalikan (DataFrame, [(nama_kab, pesan_error)])."""
+def _tugas(t):
+    time.sleep(random.uniform(0.1, 0.5))          # jeda kecil agar tidak memicu pembatasan server
+    return ambil_kabupaten(*t)
+
+
+def ambil_banyak(tugas, pekerja=3, progres=None, per_hasil=None):
+    """tugas = [(kode_kab, nama_provinsi, nama_kab)]. Paralel secukupnya (default 3). per_hasil(DataFrame_sebagian)
+    dipanggil tiap kabupaten selesai (untuk menyimpan bertahap). Mengembalikan (DataFrame, [(nama_kab, pesan_error)])."""
     baris, gagal = [], []
     with ThreadPoolExecutor(max_workers=pekerja) as ex:
-        fut = {ex.submit(ambil_kabupaten, *t): t for t in tugas}
+        fut = {ex.submit(_tugas, t): t for t in tugas}
         for i, f in enumerate(as_completed(fut), 1):
             t = fut[f]
             try:
-                baris += f.result()
+                hasil = f.result()
+                baris += hasil
+                if per_hasil:
+                    per_hasil(pd.DataFrame(hasil, columns=KOLOM))
             except Exception as e:  # noqa: BLE001
                 gagal.append((t[2], str(e)))
             if progres:
-                progres(i, len(tugas), t[2])
+                progres(i, len(tugas), t[2] + ("" if not gagal or gagal[-1][0] != t[2] else "  (GAGAL)"))
     return pd.DataFrame(baris, columns=KOLOM), gagal
 
 
-def ambil_semua(kode_provinsi=None, pekerja=8, progres=None):
+def ambil_semua(kode_provinsi=None, pekerja=3, progres=None, lewati=None, per_hasil=None):
     """Seluruh sekolah di provinsi tertentu (mis. ['020000']) atau semua provinsi. Tanpa menebak kode: memakai PROVINSI."""
     kodes = kode_provinsi or [f"{k}0000" for k in PROVINSI]
     tugas, gagal = [], []
     for kode in kodes:
         nama = PROVINSI.get(kode[:2], f"Provinsi kode {kode[:2]}")
         try:
-            tugas += [(kab, nama, nk) for kab, nk in daftar_kab(kode)]
+            tugas += [(kab, nama, nk) for kab, nk in daftar_kab(kode) if (nama, nk) not in (lewati or set())]
         except RuntimeError as e:
             gagal.append((nama, str(e)))
-    df, g2 = ambil_banyak(tugas, pekerja, progres)
+    df, g2 = ambil_banyak(tugas, pekerja, progres, per_hasil)
     return df, gagal + g2
 
 
@@ -166,10 +182,23 @@ def muat(path=CSV):
 if __name__ == "__main__":
     import sys
 
-    kode = sys.argv[1:] or None     # contoh: python kuota_data.py 020000 030000
-    df, gagal = ambil_semua(kode, progres=lambda i, n, t: print(f"[{i}/{n}] {t}", flush=True))
-    simpan(gabung(muat(), df))
-    df = muat()
-    print(f"Tersimpan {len(df)} sekolah ke {CSV}. Gagal: {len(gagal)}")
+    kode = [x for x in sys.argv[1:] if x.isdigit()] or None     # contoh: python kuota_data.py 020000 030000
+    ulang = "--ulang" in sys.argv                                # ambil ulang semuanya (default: lanjutkan yang belum ada)
+    ada = muat()
+    lewati = set() if ulang or ada.empty else set(zip(ada["provinsi"], ada["kabupaten"]))
+    gudang = {"df": ada, "n": 0}
+
+    def simpan_bertahap(part):
+        gudang["df"] = gabung(gudang["df"], part)
+        gudang["n"] += 1
+        if gudang["n"] % 10 == 0:
+            simpan(gudang["df"])
+
+    df, gagal = ambil_semua(kode, progres=lambda i, n, t: print(f"[{i}/{n}] {t}", flush=True),
+                            lewati=lewati, per_hasil=simpan_bertahap)
+    simpan(gudang["df"])
+    print(f"Selesai. Total tersimpan: {len(gudang['df'])} sekolah di {CSV}. Kabupaten gagal: {len(gagal)}")
     for g in gagal:
-        print("  gagal:", g)
+        print("  gagal:", g[0], "-", g[1][-120:])
+    if gagal:
+        print("Jalankan perintah yang sama lagi untuk mengulang hanya yang gagal (yang sudah berhasil dilewati).")

@@ -1,6 +1,7 @@
-"""Dashboard Kuota Sekolah SNBP: cari sekolah berdasarkan nama (atau NPSN), lihat kuota siswa eligible.
+"""Dashboard Kuota Sekolah SNBP: cari sekolah berdasarkan nama (atau NPSN), lihat akreditasi dan persen kuota eligible.
 Jalankan:  streamlit run kuota_sekolah.py
-Data: data/kuota_sekolah.csv (diisi dari snpmb.id lewat tombol 'Perbarui data' atau `python kuota_data.py`)."""
+Data: data/kuota_sekolah.csv (seluruh Indonesia, dari snpmb.id). Jumlah siswa & kuota siswa per sekolah diambil
+langsung dari SNPMB lewat tombol di bagian Detail."""
 import json
 
 import pandas as pd
@@ -16,125 +17,95 @@ def data(versi_file):
     return K.muat()
 
 
-def versi():
-    return K.CSV.stat().st_mtime if K.CSV.exists() else 0
+@st.cache_data(ttl=3600, show_spinner=False)
+def detail_live(npsn):
+    """Jumlah siswa & kuota siswa (per jurusan) satu sekolah langsung dari SNPMB."""
+    j = K.ambil(npsn, 3, coba=3)
+    if isinstance(j, dict) and isinstance(j.get("data"), dict):
+        j = j["data"]
+    return K.baris_sekolah(j, "", "")
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def kab_provinsi(kode):
-    return K.daftar_kab(kode)
-
-
-NAMA2KODE = {v: f"{k}0000" for k, v in K.PROVINSI.items()}
+df = data(K.CSV.stat().st_mtime if K.CSV.exists() else 0)
 
 st.title("🏫 Kuota Sekolah SNBP")
-st.caption("Cari sekolah dengan nama atau NPSN, lihat kuota siswa eligible. Sumber: snpmb.id. "
-           "Pilih provinsi dan kabupaten/kota; datanya diambil sekali (beberapa detik) lalu tersimpan.")
-
-df = data(versi())
-
-# ------------------------------------------------------------------ pilih wilayah (data diambil seperlunya)
-w1, w2 = st.columns(2)
-daftar_prov = ["Semua (data yang sudah tersimpan)"] + list(K.PROVINSI.values())
-prov = w1.selectbox("Provinsi", daftar_prov, index=(daftar_prov.index("Jawa Barat") if df.empty else 0))
-semua_data = prov.startswith("Semua")
-kab = "Semua"
-if not semua_data:
-    kode_prov = NAMA2KODE[prov]
-    try:
-        kabs = kab_provinsi(kode_prov)
-    except Exception as e:  # noqa: BLE001
-        kabs = []
-        w2.error(f"Daftar kabupaten/kota gagal diambil: {e}")
-    sudah_kab = set(df.loc[df["provinsi"] == prov, "kabupaten"]) if not df.empty else set()
-    kab = w2.selectbox("Kabupaten/Kota", ["Semua"] + [f"{n}{' ✓' if n in sudah_kab else ''}" for _, n in kabs],
-                       help="✓ = datanya sudah tersimpan (langsung tampil).").replace(" ✓", "")
-    peta = {n: k for k, n in kabs}
-    if kab != "Semua" and kab not in sudah_kab and kab in peta:
-        with st.spinner(f"Mengambil data {kab}…"):
-            try:
-                baru = K.ambil_kabupaten(peta[kab], prov, kab)
-                K.simpan(K.gabung(df, pd.DataFrame(baru, columns=K.KOLOM)))
-                data.clear()
-                st.rerun()
-            except RuntimeError as e:
-                st.error(f"Gagal mengambil data {kab}: {e}")
-    if kab == "Semua" and kabs:
-        belum = [(k, n) for k, n in kabs if n not in sudah_kab]
-        if belum:
-            if st.button(f"Ambil {len(belum)} kabupaten/kota {prov} yang belum tersimpan", type="primary"):
-                bar = st.progress(0.0, text="Mengambil…")
-                baru, gagal = K.ambil_banyak([(k, prov, n) for k, n in belum],
-                                             progres=lambda i, n_, t: bar.progress(i / n_, text=f"{i}/{n_} · {t}"))
-                K.simpan(K.gabung(df, baru))
-                data.clear()
-                for g in gagal:
-                    st.warning(f"Gagal: {g[0]} ({g[1]})")
-                st.rerun()
 if df.empty:
-    st.info("Pilih provinsi dan kabupaten/kota di atas untuk mulai.")
+    st.error("File data/kuota_sekolah.csv tidak ditemukan.")
     st.stop()
+st.caption(f"{len(df):,} sekolah/madrasah di {df['provinsi'].nunique()} wilayah. Sumber: snpmb.id (kuota sekolah SNBP).".replace(",", "."))
 
 # ------------------------------------------------------------------ filter & pencarian
-c1, c3, c4, c5 = st.columns([3, 2, 1.3, 1.5])
+c1, c2, c3 = st.columns([3, 2, 2])
 q = c1.text_input("Cari nama sekolah / NPSN", placeholder="mis. cibungbulang, SMAN 1, 20231324")
-hasil = df if semua_data else df[df["provinsi"] == prov]
-if kab != "Semua":
-    hasil = hasil[hasil["kabupaten"] == kab]
-elif semua_data:
-    kb = c3.selectbox("Kabupaten/Kota", ["Semua"] + sorted(hasil["kabupaten"].unique()))
-    if kb != "Semua":
-        hasil = hasil[hasil["kabupaten"] == kb]
+prov = c2.selectbox("Provinsi", ["Semua"] + sorted(df["provinsi"].unique()))
+d1 = df if prov == "Semua" else df[df["provinsi"] == prov]
+kab = c3.selectbox("Kabupaten/Kota", ["Semua"] + sorted(d1["kabupaten"].unique()))
+c4, c5, c6 = st.columns(3)
 jen = c4.selectbox("Jenjang", ["Semua"] + sorted(df["jenjang"].unique()))
-akr = c5.selectbox("Akreditasi", ["Semua"] + sorted(a for a in df["akreditasi"].unique() if a))
+akr = c5.selectbox("Akreditasi", ["Semua"] + sorted(a for a in df["akreditasi"].unique() if a) + ["(belum ada)"])
+kp = c6.selectbox("Persen kuota", ["Semua"] + sorted(p for p in df["persen_kuota"].unique() if p))
+
+hasil = d1 if kab == "Semua" else d1[d1["kabupaten"] == kab]
 if jen != "Semua":
     hasil = hasil[hasil["jenjang"] == jen]
-if akr != "Semua":
+if akr == "(belum ada)":
+    hasil = hasil[hasil["akreditasi"] == ""]
+elif akr != "Semua":
     hasil = hasil[hasil["akreditasi"] == akr]
+if kp != "Semua":
+    hasil = hasil[hasil["persen_kuota"] == kp]
 for kata in q.lower().split():
     hasil = hasil[hasil["nama"].str.lower().str.contains(kata, regex=False) | (hasil["npsn"] == kata)]
 
-m1, m2, m3 = st.columns(3)
-m1.metric("Sekolah ditemukan", f"{len(hasil):,}".replace(",", "."))
-m2.metric("Total siswa", f"{int(hasil['jumlah_siswa'].sum()):,}".replace(",", "."))
-m3.metric("Total kuota eligible", f"{int(hasil['kuota_siswa'].sum()):,}".replace(",", "."))
+n = len(hasil)
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Sekolah ditemukan", f"{n:,}".replace(",", "."))
+for col, a in zip((m2, m3, m4), ("A", "B", "C")):
+    col.metric(f"Akreditasi {a}", f"{int((hasil['akreditasi'] == a).sum()):,}".replace(",", "."))
 
 tampil = hasil.rename(columns={"npsn": "NPSN", "nama": "Nama sekolah", "jenjang": "Jenjang", "provinsi": "Provinsi",
                                "kabupaten": "Kabupaten/Kota", "akreditasi": "Akreditasi", "persen_kuota": "Persen kuota",
                                "kadaluarsa": "Akreditasi berlaku s.d.", "jumlah_siswa": "Jumlah siswa",
                                "kuota_siswa": "Kuota siswa (eligible)"}).drop(columns=["rincian"])
-st.dataframe(tampil, hide_index=True, use_container_width=True, height=420,
-             column_config={"Jumlah siswa": st.column_config.NumberColumn(format="%d"),
-                            "Kuota siswa (eligible)": st.column_config.NumberColumn(format="%d")})
-with st.expander("💾 Simpan seluruh data agar tidak hilang"):
-    st.write(f"Data tersimpan saat ini: **{len(df):,}** sekolah dari **{df['kabupaten'].nunique()}** kabupaten/kota.".replace(",", "."))
-    st.caption("Di Streamlit Cloud, data yang diambil bisa hilang saat aplikasi restart. Unduh file ini, lalu unggah ke GitHub "
-               "(Add file → Upload files) dengan nama `data/kuota_sekolah.csv`, menimpa yang lama. Setelah itu data selalu ada.")
-    st.download_button("⬇️ Unduh seluruh data (kuota_sekolah.csv)", K.CSV.read_bytes() if K.CSV.exists() else b"",
-                       "kuota_sekolah.csv", "text/csv", type="primary", key="dl_semua")
+if tampil["Jumlah siswa"].isna().all():
+    tampil = tampil.drop(columns=["Jumlah siswa", "Kuota siswa (eligible)", "Akreditasi berlaku s.d."])
+st.dataframe(tampil, hide_index=True, use_container_width=True, height=420)
 st.download_button("⬇️ Unduh hasil (CSV)", tampil.to_csv(index=False).encode("utf-8-sig"), "kuota_sekolah.csv", "text/csv")
 
 # ------------------------------------------------------------------ detail
 st.subheader("Detail sekolah")
 if hasil.empty:
     st.info("Tidak ada sekolah yang cocok.")
-else:
-    pilihan = hasil.head(300)
-    if len(hasil) > 300:
-        st.caption("Menampilkan 300 sekolah pertama untuk dipilih; persempit pencarian untuk hasil lain.")
-    idx = st.selectbox("Pilih sekolah", pilihan.index, format_func=lambda i: f"{pilihan.loc[i, 'nama']} · {pilihan.loc[i, 'kabupaten']} · {pilihan.loc[i, 'npsn']}")
-    s = pilihan.loc[idx]
-    a, b, c, d = st.columns(4)
-    a.metric("Akreditasi", s["akreditasi"] or "-")
-    b.metric("Persen kuota", s["persen_kuota"] or "-")
-    c.metric("Jumlah siswa", "-" if pd.isna(s["jumlah_siswa"]) else int(s["jumlah_siswa"]))
-    d.metric("Kuota siswa (eligible)", "-" if pd.isna(s["kuota_siswa"]) else int(s["kuota_siswa"]))
-    st.caption(f"NPSN {s['npsn']} · {s['jenjang']} · {s['kabupaten']}, {s['provinsi']}"
-               + (f" · akreditasi berlaku s.d. {s['kadaluarsa']}" if s["kadaluarsa"] else ""))
-    rinci = json.loads(s["rincian"] or "{}")
-    if rinci:
-        st.markdown("**Per jurusan / program**")
-        st.dataframe(pd.DataFrame([{"Jurusan / program": j, "Jumlah siswa": v["siswa"], "Kuota siswa (eligible)": v["kuota"]}
-                                   for j, v in rinci.items()]), hide_index=True, use_container_width=True)
-    else:
-        st.info("SNPMB belum mencantumkan jumlah siswa dan kuota untuk sekolah ini.")
+    st.stop()
+pilihan = hasil.head(300)
+if n > 300:
+    st.caption("Menampilkan 300 sekolah pertama untuk dipilih; persempit pencarian untuk hasil lain.")
+idx = st.selectbox("Pilih sekolah", pilihan.index, format_func=lambda i: f"{pilihan.loc[i, 'nama']} · {pilihan.loc[i, 'kabupaten']} · {pilihan.loc[i, 'npsn']}")
+s = pilihan.loc[idx].copy()
+st.markdown(f"**{s['nama']}**  \nNPSN {s['npsn']} · {s['jenjang']} · {s['kabupaten']}, {s['provinsi']}")
+
+if pd.isna(s["jumlah_siswa"]):
+    if st.button("Ambil jumlah siswa & kuota siswa dari SNPMB", type="primary", key=f"live_{s['npsn']}"):
+        try:
+            with st.spinner("Mengambil dari SNPMB…"):
+                st.session_state[f"live_{s['npsn']}"] = detail_live(s["npsn"])
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Gagal mengambil dari SNPMB: {e}")
+    live = st.session_state.get(f"live_{s['npsn']}")
+    if live:
+        for k in ("jumlah_siswa", "kuota_siswa", "kadaluarsa", "rincian", "akreditasi", "persen_kuota"):
+            s[k] = live[k]
+a, b, c, d = st.columns(4)
+a.metric("Akreditasi", s["akreditasi"] or "-")
+b.metric("Persen kuota", s["persen_kuota"] or "-")
+c.metric("Jumlah siswa", "-" if pd.isna(s["jumlah_siswa"]) else int(s["jumlah_siswa"]))
+d.metric("Kuota siswa (eligible)", "-" if pd.isna(s["kuota_siswa"]) else int(s["kuota_siswa"]))
+if s["kadaluarsa"]:
+    st.caption(f"Akreditasi berlaku sampai {s['kadaluarsa']}")
+rinci = json.loads(s["rincian"] or "{}") if isinstance(s["rincian"], str) else {}
+if rinci:
+    st.markdown("**Per jurusan / program**")
+    st.dataframe(pd.DataFrame([{"Jurusan / program": j, "Jumlah siswa": v["siswa"], "Kuota siswa (eligible)": v["kuota"]}
+                               for j, v in rinci.items()]), hide_index=True, use_container_width=True)
+elif pd.isna(s["jumlah_siswa"]):
+    st.caption("Klik tombol di atas untuk melihat jumlah siswa dan kuota siswa sekolah ini.")

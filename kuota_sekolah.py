@@ -1,10 +1,11 @@
-"""Dashboard Kuota Sekolah SNBP: 1 kotak pencarian autocomplete (ringan & cepat), langsung tampil detail.
+"""Dashboard Kuota Sekolah SNBP: 1 kotak pencarian live (ringan & cepat dengan streamlit-searchbox).
 Jalankan:  streamlit run kuota_sekolah.py
 Data: data/kuota_sekolah.csv (seluruh Indonesia, dari snpmb.id)."""
 import json
 
 import pandas as pd
 import streamlit as st
+from streamlit_searchbox import st_searchbox
 
 import kuota_data as K
 
@@ -14,19 +15,24 @@ st.set_page_config(page_title="Kuota Sekolah SNBP", page_icon="🏫", layout="ce
 @st.cache_data(show_spinner=False)
 def load_data(versi_file):
     df = K.muat()
-    if df.empty:
-        return df, {}
-    # Buat string label sekaligus secara vectorized (jauh lebih cepat dari lambda df.loc)
-    labels = (
-        df["nama"].astype(str)
-        + " · "
-        + df["kabupaten"].astype(str)
-        + " · "
-        + df["npsn"].astype(str)
-    )
-    # Mapping langsung: label -> posisi index baris (O(1) lookup, tanpa format_func)
-    peta_label = dict(zip(labels.tolist(), range(len(df))))
-    return df, peta_label
+    if not df.empty:
+        df["_cari"] = (
+            df["nama"].astype(str)
+            + " "
+            + df["npsn"].astype(str)
+            + " "
+            + df["kabupaten"].astype(str)
+            + " "
+            + df["provinsi"].astype(str)
+        ).str.lower()
+        df["_label"] = (
+            df["nama"].astype(str)
+            + " · "
+            + df["kabupaten"].astype(str)
+            + " · "
+            + df["npsn"].astype(str)
+        )
+    return df
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -39,7 +45,7 @@ def detail_live(npsn):
 
 
 versi = K.CSV.stat().st_mtime if K.CSV.exists() else 0
-df, peta_label = load_data(versi)
+df = load_data(versi)
 
 st.title("🏫 Kuota Sekolah SNBP")
 if df.empty:
@@ -50,22 +56,36 @@ st.caption(
     f"{len(df):,} sekolah/madrasah di {df['provinsi'].nunique()} wilayah. Sumber: snpmb.id.".replace(",", ".")
 )
 
-# 1 kotak pencarian langsung tanpa format_func lambat
-pilihan = st.selectbox(
-    "Cari Nama Sekolah atau NPSN",
-    options=list(peta_label.keys()),
-    index=None,
+
+def cari_sekolah(searchterm: str):
+    """Filter di server Python dan kembalikan maksimal 10 hasil agar browser nol lag."""
+    if not searchterm or len(searchterm.strip()) < 2:
+        return []
+    hasil = df
+    for kata in searchterm.lower().split():
+        hasil = hasil[hasil["_cari"].str.contains(kata, regex=False)]
+        if hasil.empty:
+            return []
+    top = hasil.head(10)
+    # Return list of (label_tampil, index_baris)
+    return list(zip(top["_label"].tolist(), top.index.tolist()))
+
+
+# 1 kotak pencarian langsung tanpa lag
+idx = st_searchbox(
+    cari_sekolah,
     placeholder="Ketik nama sekolah, kabupaten, atau NPSN. Contoh: sman 1 cibungbulang",
+    key="search_sekolah",
+    clear_on_submit=False,
 )
 
-if pilihan is None:
-    st.info("Ketik nama sekolah atau NPSN lalu pilih dari daftar untuk melihat detail kuota.")
+if idx is None:
+    st.info("Ketik minimal 2 huruf nama sekolah atau NPSN lalu pilih dari daftar.")
     st.stop()
 
-# Ambil baris dengan iloc (instan, O(1))
-s = df.iloc[peta_label[pilihan]].copy()
+# Langsung tampilkan detail sekolah yang dipilih
+s = df.loc[idx].copy()
 
-# Ambil detail live jika belum ada di CSV
 if pd.isna(s["jumlah_siswa"]):
     with st.spinner("Mengambil detail jumlah siswa & kuota siswa dari SNPMB…"):
         try:

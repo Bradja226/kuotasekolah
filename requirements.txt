@@ -1,2 +1,6 @@
 streamlit>=1.40
 pandas
+
+streamlit>=1.40
+pandas
+streamlit-searchbox

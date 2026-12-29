@@ -1,6 +1,6 @@
 """Pengambilan & pengolahan data kuota sekolah SNBP dari snpmb.id (tanpa Streamlit).
 Perbaikan:
-- Tambah provinsi pemekaran & cek kode wilayah lebih luas
+- Tambah provinsi pemekaran Papua & Luar Negeri
 - Handle respons master:2 baik format dict maupun list
 - Auto-retry kabupaten yang gagal karena rate limit
 """
@@ -22,7 +22,6 @@ KOLOM = [
     "persen_kuota", "kadaluarsa", "jumlah_siswa", "kuota_siswa", "rincian",
 ]
 
-# Kode provinsi sistem SNPMB lengkap (termasuk pemekaran Papua & luar negeri)
 PROVINSI = {
     "01": "DKI Jakarta", "02": "Jawa Barat", "03": "Jawa Tengah", "04": "DI Yogyakarta",
     "05": "Jawa Timur", "06": "Aceh", "07": "Sumatera Utara", "08": "Sumatera Barat",
@@ -131,7 +130,6 @@ def ambil_kabupaten(kode_kab, prov, nama_kab):
     j = ambil(kode_kab, 2)
     if isinstance(j, dict) and "data" in j:
         j = j["data"]
-    # Tangani baik respons dict maupun list agar tidak ada sekolah terlewat
     items = j.values() if isinstance(j, dict) else (j if isinstance(j, list) else [])
     return [baris_sekolah(v, prov, nama_kab) for v in items if isinstance(v, dict) and v.get("npsn")]
 
@@ -221,7 +219,6 @@ if __name__ == "__main__":
         per_hasil=simpan_bertahap,
     )
 
-    # Coba ulang otomatis 1x untuk kabupaten yang gagal tadi (dengan pekerja=1 lebih aman)
     if gagal_kab:
         print(f"\nMengulang {len(gagal_kab)} kabupaten yang gagal...")
         _, gagal_kab_2 = ambil_banyak(

@@ -1,4 +1,4 @@
-"""Dashboard Kuota Sekolah SNBP: ketik nama sekolah atau NPSN, langsung tampil detailnya (ringan & cepat).
+"""Dashboard Kuota Sekolah SNBP: 1 kotak pencarian autocomplete (ringan & cepat), langsung tampil detail.
 Jalankan:  streamlit run kuota_sekolah.py
 Data: data/kuota_sekolah.csv (seluruh Indonesia, dari snpmb.id)."""
 import json
@@ -14,18 +14,19 @@ st.set_page_config(page_title="Kuota Sekolah SNBP", page_icon="🏫", layout="ce
 @st.cache_data(show_spinner=False)
 def load_data(versi_file):
     df = K.muat()
-    if not df.empty:
-        # Simpan teks pencarian di kolom tersembunyi agar filter di Python instan
-        df["_cari"] = (
-            df["nama"].astype(str)
-            + " "
-            + df["npsn"].astype(str)
-            + " "
-            + df["kabupaten"].astype(str)
-            + " "
-            + df["provinsi"].astype(str)
-        ).str.lower()
-    return df
+    if df.empty:
+        return df, {}
+    # Buat string label sekaligus secara vectorized (jauh lebih cepat dari lambda df.loc)
+    labels = (
+        df["nama"].astype(str)
+        + " · "
+        + df["kabupaten"].astype(str)
+        + " · "
+        + df["npsn"].astype(str)
+    )
+    # Mapping langsung: label -> posisi index baris (O(1) lookup, tanpa format_func)
+    peta_label = dict(zip(labels.tolist(), range(len(df))))
+    return df, peta_label
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -37,46 +38,32 @@ def detail_live(npsn):
     return K.baris_sekolah(j, "", "")
 
 
-df = load_data(K.CSV.stat().st_mtime if K.CSV.exists() else 0)
+versi = K.CSV.stat().st_mtime if K.CSV.exists() else 0
+df, peta_label = load_data(versi)
 
 st.title("🏫 Kuota Sekolah SNBP")
 if df.empty:
     st.error("File data/kuota_sekolah.csv tidak ditemukan.")
     st.stop()
+
 st.caption(
     f"{len(df):,} sekolah/madrasah di {df['provinsi'].nunique()} wilayah. Sumber: snpmb.id.".replace(",", ".")
 )
 
-# ------------------------------------------------------------------ pencarian ringan (tanpa lag)
-q = st.text_input(
+# 1 kotak pencarian langsung tanpa format_func lambat
+pilihan = st.selectbox(
     "Cari Nama Sekolah atau NPSN",
-    placeholder="Contoh: sman 1 cibungbulang  atau  20200690",
-).strip()
+    options=list(peta_label.keys()),
+    index=None,
+    placeholder="Ketik nama sekolah, kabupaten, atau NPSN. Contoh: sman 1 cibungbulang",
+)
 
-if not q:
-    st.info("Ketik nama sekolah atau NPSN lalu tekan **Enter** untuk melihat detail kuota.")
+if pilihan is None:
+    st.info("Ketik nama sekolah atau NPSN lalu pilih dari daftar untuk melihat detail kuota.")
     st.stop()
 
-# Filter instan di Python (tidak mengirim 38.000 baris ke browser)
-hasil = df
-for kata in q.lower().split():
-    hasil = hasil[hasil["_cari"].str.contains(kata, regex=False)]
-
-if hasil.empty:
-    st.warning(f"Tidak ada sekolah yang cocok dengan '{q}'.")
-    st.stop()
-
-# ------------------------------------------------------------------ langsung pilih sekolah teratas
-if len(hasil) == 1:
-    s = hasil.iloc[0].copy()
-else:
-    pilihan = hasil.head(15)
-    idx = st.selectbox(
-        f"Ditemukan {len(hasil)} sekolah (menampilkan {len(pilihan)} teratas). Pilih salah satu:",
-        options=pilihan.index,
-        format_func=lambda i: f"{pilihan.loc[i, 'nama']} · {pilihan.loc[i, 'kabupaten']} · {pilihan.loc[i, 'npsn']}",
-    )
-    s = pilihan.loc[idx].copy()
+# Ambil baris dengan iloc (instan, O(1))
+s = df.iloc[peta_label[pilihan]].copy()
 
 # Ambil detail live jika belum ada di CSV
 if pd.isna(s["jumlah_siswa"]):

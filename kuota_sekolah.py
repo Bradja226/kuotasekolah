@@ -1,7 +1,8 @@
-"""Dashboard Kuota Sekolah SNBP: 1 kotak pencarian live (ringan, akurat, tanpa lag dengan streamlit-searchbox).
+"""Dashboard Kuota Sekolah SNBP: 1 kotak pencarian live (khusus NAMA SEKOLAH saja, ringan & akurat).
 Jalankan:  streamlit run kuota_sekolah.py
 Data: data/kuota_sekolah.csv (seluruh Indonesia, dari snpmb.id)."""
 import json
+import re
 
 import pandas as pd
 import streamlit as st
@@ -12,20 +13,21 @@ import kuota_data as K
 st.set_page_config(page_title="Kuota Sekolah SNBP", page_icon="🏫", layout="centered")
 
 
+def normalisasi(teks: str) -> str:
+    teks = str(teks).lower()
+    teks = re.sub(r"[.\-,/]+", " ", teks)
+    teks = teks.replace("sma negeri", "sman").replace("sma n ", "sman ")
+    teks = teks.replace("smk negeri", "smkn").replace("smk n ", "smkn ")
+    teks = teks.replace("ma negeri", "man").replace("ma n ", "man ")
+    return " ".join(teks.split())
+
+
 @st.cache_data(show_spinner=False)
 def load_data(versi_file):
     df = K.muat()
     if not df.empty:
-        # Pisahkan kolom pencarian nama/lokasi dan NPSN agar angka di nama sekolah
-        # (mis. "sman 8 bogor") tidak salah menangkap NPSN yang mengandung angka "8"
-        df["_cari_nama"] = (
-            df["nama"].astype(str)
-            + " "
-            + df["kabupaten"].astype(str)
-            + " "
-            + df["provinsi"].astype(str)
-        ).str.lower()
-        df["_cari_npsn"] = df["npsn"].astype(str).str.lower()
+        # HANYA kolom nama sekolah yang dicocokkan (tanpa NPSN, kabupaten, provinsi)
+        df["_cari_nama"] = df["nama"].astype(str).map(normalisasi)
         df["_label"] = (
             df["nama"].astype(str)
             + " · "
@@ -59,32 +61,29 @@ st.caption(
 
 
 def cari_sekolah(searchterm: str):
-    """Filter di server Python dan kembalikan maksimal 10 hasil paling cocok."""
+    """Filter di server Python khusus berdasarkan NAMA SEKOLAH saja."""
     if not searchterm or len(searchterm.strip()) < 2:
         return []
-    q = searchterm.strip().lower()
-    if q.isdigit():
-        hasil = df[df["_cari_npsn"].str.contains(q, regex=False)]
-    else:
-        hasil = df
-        for kata in q.split():
-            hasil = hasil[hasil["_cari_nama"].str.contains(kata, regex=False)]
-            if hasil.empty:
-                return []
-    top = hasil.head(10)
+    q = normalisasi(searchterm)
+    hasil = df
+    for kata in q.split():
+        hasil = hasil[hasil["_cari_nama"].str.contains(kata, regex=False)]
+        if hasil.empty:
+            return []
+    top = hasil.head(15)
     return list(zip(top["_label"].tolist(), top.index.tolist()))
 
 
-# 1 kotak pencarian langsung tanpa lag & tanpa fuzzy ngaco
+# 1 kotak pencarian langsung khusus nama sekolah
 idx = st_searchbox(
     cari_sekolah,
-    placeholder="Ketik nama sekolah, kabupaten, atau NPSN. Contoh: sman 8 bogor",
+    placeholder="Ketik nama sekolah. Contoh: sman 2 bandar lampung",
     key="search_sekolah",
     clear_on_submit=False,
 )
 
 if idx is None:
-    st.info("Ketik minimal 2 huruf nama sekolah atau NPSN lalu pilih dari daftar.")
+    st.info("Ketik minimal 2 huruf nama sekolah lalu pilih dari daftar.")
     st.stop()
 
 # Langsung tampilkan detail sekolah yang dipilih

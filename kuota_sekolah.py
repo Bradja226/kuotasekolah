@@ -1,7 +1,6 @@
-"""Dashboard Kuota Sekolah SNBP: cari sekolah berdasarkan nama atau NPSN, langsung tampil detailnya.
+"""Dashboard Kuota Sekolah SNBP: ketik nama sekolah atau NPSN, langsung tampil detailnya (ringan & cepat).
 Jalankan:  streamlit run kuota_sekolah.py
-Data: data/kuota_sekolah.csv (seluruh Indonesia, dari snpmb.id). Jumlah siswa & kuota siswa per sekolah
-otomatis diambil dari SNPMB jika belum ada di CSV."""
+Data: data/kuota_sekolah.csv (seluruh Indonesia, dari snpmb.id)."""
 import json
 
 import pandas as pd
@@ -13,16 +12,19 @@ st.set_page_config(page_title="Kuota Sekolah SNBP", page_icon="🏫", layout="ce
 
 
 @st.cache_data(show_spinner=False)
-def data(versi_file):
+def load_data(versi_file):
     df = K.muat()
     if not df.empty:
-        df["label"] = (
+        # Simpan teks pencarian di kolom tersembunyi agar filter di Python instan
+        df["_cari"] = (
             df["nama"].astype(str)
-            + " · "
-            + df["kabupaten"].astype(str)
-            + " · "
+            + " "
             + df["npsn"].astype(str)
-        )
+            + " "
+            + df["kabupaten"].astype(str)
+            + " "
+            + df["provinsi"].astype(str)
+        ).str.lower()
     return df
 
 
@@ -35,7 +37,7 @@ def detail_live(npsn):
     return K.baris_sekolah(j, "", "")
 
 
-df = data(K.CSV.stat().st_mtime if K.CSV.exists() else 0)
+df = load_data(K.CSV.stat().st_mtime if K.CSV.exists() else 0)
 
 st.title("🏫 Kuota Sekolah SNBP")
 if df.empty:
@@ -45,22 +47,38 @@ st.caption(
     f"{len(df):,} sekolah/madrasah di {df['provinsi'].nunique()} wilayah. Sumber: snpmb.id.".replace(",", ".")
 )
 
-# ------------------------------------------------------------------ pencarian langsung (tanpa list/tabel)
-idx = st.selectbox(
-    "Cari Nama Sekolah / NPSN",
-    options=df.index,
-    index=None,
-    format_func=lambda i: df.loc[i, "label"],
-    placeholder="Ketik nama sekolah, kabupaten, atau NPSN. Contoh: sman 1 cibungbulang",
-)
+# ------------------------------------------------------------------ pencarian ringan (tanpa lag)
+q = st.text_input(
+    "Cari Nama Sekolah atau NPSN",
+    placeholder="Contoh: sman 1 cibungbulang  atau  20200690",
+).strip()
 
-if idx is None:
-    st.info("Silakan ketik dan pilih sekolah pada kolom pencarian di atas untuk melihat detailnya.")
+if not q:
+    st.info("Ketik nama sekolah atau NPSN lalu tekan **Enter** untuk melihat detail kuota.")
     st.stop()
 
-# ------------------------------------------------------------------ detail sekolah langsung tampil
-s = df.loc[idx].copy()
+# Filter instan di Python (tidak mengirim 38.000 baris ke browser)
+hasil = df
+for kata in q.lower().split():
+    hasil = hasil[hasil["_cari"].str.contains(kata, regex=False)]
 
+if hasil.empty:
+    st.warning(f"Tidak ada sekolah yang cocok dengan '{q}'.")
+    st.stop()
+
+# ------------------------------------------------------------------ langsung pilih sekolah teratas
+if len(hasil) == 1:
+    s = hasil.iloc[0].copy()
+else:
+    pilihan = hasil.head(15)
+    idx = st.selectbox(
+        f"Ditemukan {len(hasil)} sekolah (menampilkan {len(pilihan)} teratas). Pilih salah satu:",
+        options=pilihan.index,
+        format_func=lambda i: f"{pilihan.loc[i, 'nama']} · {pilihan.loc[i, 'kabupaten']} · {pilihan.loc[i, 'npsn']}",
+    )
+    s = pilihan.loc[idx].copy()
+
+# Ambil detail live jika belum ada di CSV
 if pd.isna(s["jumlah_siswa"]):
     with st.spinner("Mengambil detail jumlah siswa & kuota siswa dari SNPMB…"):
         try:

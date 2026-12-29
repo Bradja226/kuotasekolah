@@ -1,9 +1,10 @@
-"""Dashboard Kuota Sekolah SNBP: ketik nama sekolah, langsung tampil detail (ringan & cepat)."""
+"""Dashboard Kuota Sekolah SNBP: 1 kotak dropdown autocomplete (ringan, minimal 6 huruf, langsung detail)."""
 import json
 import re
 
 import pandas as pd
 import streamlit as st
+from streamlit_searchbox import st_searchbox
 
 import kuota_data as K
 
@@ -48,39 +49,35 @@ st.caption(
     f"{len(df):,} sekolah/madrasah di {df['provinsi'].nunique()} wilayah. Sumber: snpmb.id.".replace(",", ".")
 )
 
-# 1 kotak pencarian ringan (langsung ketik & Enter, tidak bikin browser lag/blank)
-q = st.text_input(
-    "Cari Nama Sekolah",
-    placeholder="Ketik nama sekolah lalu tekan Enter. Contoh: sman 2 bandar lampung",
-).strip()
 
-if not q:
-    st.info("Ketik nama sekolah lalu tekan **Enter** untuk melihat detail kuota.")
+def cari_sekolah(searchterm: str):
+    """Filter di server Python: minimal 6 huruf, maksimal 10 hasil dropdown."""
+    if not searchterm or len(searchterm.strip()) < 6:
+        return []
+    q = normalisasi(searchterm)
+    hasil = df
+    for kata in q.split():
+        hasil = hasil[hasil["_cari_nama"].str.contains(kata, regex=False)]
+        if hasil.empty:
+            return []
+    top = hasil.head(10)
+    return list(zip(top["_label"].tolist(), top.index.tolist()))
+
+
+# 1 kotak pencarian langsung dengan dropdown autocomplete
+idx = st_searchbox(
+    cari_sekolah,
+    placeholder="Ketik minimal 6 huruf nama sekolah (contoh: sman 2 bandar lampung)",
+    key="search_sekolah",
+    clear_on_submit=False,
+)
+
+if idx is None:
+    st.info("Ketik minimal **6 huruf** nama sekolah lalu pilih dari dropdown yang muncul.")
     st.stop()
 
-kata_list = normalisasi(q).split()
-hasil = df
-for kata in kata_list:
-    hasil = hasil[hasil["_cari_nama"].str.contains(kata, regex=False)]
-    if hasil.empty:
-        break
-
-if hasil.empty:
-    st.warning(f"Sekolah dengan nama '{q}' tidak ditemukan di data.")
-    st.stop()
-
-# Jika hanya 1 hasil cocok, langsung tampil detailnya.
-# Jika ada beberapa yang mirip, tampilkan dropdown kecil (maks 15) tanpa list/tabel panjang.
-if len(hasil) == 1:
-    s = hasil.iloc[0].copy()
-else:
-    pilihan = hasil.head(15)
-    idx = st.selectbox(
-        f"Ditemukan {len(hasil)} sekolah cocok (pilih salah satu):",
-        options=pilihan.index,
-        format_func=lambda i: pilihan.loc[i, "_label"],
-    )
-    s = pilihan.loc[idx].copy()
+# Langsung tampilkan detail sekolah dari CSV (instan, tanpa loading/spinner)
+s = df.loc[idx].copy()
 
 st.divider()
 st.subheader(s["nama"])

@@ -12,7 +12,7 @@ st.set_page_config(page_title="Kuota Sekolah SNBP", page_icon="🏫", layout="wi
 
 
 @st.cache_data(show_spinner=False)
-def data(_versi):
+def data(versi_file):
     return K.muat()
 
 
@@ -20,49 +20,73 @@ def versi():
     return K.CSV.stat().st_mtime if K.CSV.exists() else 0
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def kab_provinsi(kode):
+    return K.daftar_kab(kode)
+
+
+NAMA2KODE = {v: f"{k}0000" for k, v in K.PROVINSI.items()}
+
 st.title("🏫 Kuota Sekolah SNBP")
-st.caption("Cari sekolah dengan nama atau NPSN. Sumber: snpmb.id (kuota sekolah SNBP).")
+st.caption("Cari sekolah dengan nama atau NPSN, lihat kuota siswa eligible. Sumber: snpmb.id. "
+           "Pilih provinsi dan kabupaten/kota; datanya diambil sekali (beberapa detik) lalu tersimpan.")
 
 df = data(versi())
 
-with st.expander("🔄 Perbarui data dari SNPMB", expanded=df.empty):
-    if df.empty:
-        st.info("Data belum ada. Pilih provinsi lalu klik **Ambil data**. Mengambil satu provinsi butuh beberapa menit, "
-                "seluruh Indonesia bisa lebih dari 30 menit. Untuk seluruh Indonesia, lebih nyaman menjalankan "
-                "`python kuota_data.py` di komputer sendiri lalu mengunggah `data/kuota_sekolah.csv`.")
-    sudah = sorted(df["provinsi"].unique()) if not df.empty else []
-    if sudah:
-        st.caption("Provinsi yang sudah ada datanya: " + ", ".join(sudah))
-    pilih = st.multiselect("Provinsi yang diambil", [f"{k} {v}" for k, v in K.PROVINSI.items()],
-                           placeholder="Kosong = semua provinsi")
-    if st.button("Ambil data", type="primary"):
-        kode = [p.split()[0] + "0000" for p in pilih] or None
-        bar = st.progress(0.0, text="Menyiapkan daftar kabupaten/kota…")
-        try:
-            baru, gagal = K.ambil_semua(kode, progres=lambda i, n, t: bar.progress(i / n, text=f"{i}/{n} · {t}"))
-            gab = pd.concat([df, baru], ignore_index=True) if not df.empty else baru
-            K.simpan(gab)
-            data.clear()
-            st.success(f"Selesai: {len(baru)} sekolah diambil" + (f", {len(gagal)} kabupaten gagal" if gagal else "") + ".")
-            for g in gagal:
-                st.warning(f"Gagal: {g[0]} ({g[1]})")
-            st.rerun()
-        except Exception as e:  # noqa: BLE001
-            st.error(f"Gagal mengambil data: {e}")
-
+# ------------------------------------------------------------------ pilih wilayah (data diambil seperlunya)
+w1, w2 = st.columns(2)
+daftar_prov = ["Semua (data yang sudah tersimpan)"] + list(K.PROVINSI.values())
+prov = w1.selectbox("Provinsi", daftar_prov, index=(daftar_prov.index("Jawa Barat") if df.empty else 0))
+semua_data = prov.startswith("Semua")
+kab = "Semua"
+if not semua_data:
+    kode_prov = NAMA2KODE[prov]
+    try:
+        kabs = kab_provinsi(kode_prov)
+    except Exception as e:  # noqa: BLE001
+        kabs = []
+        w2.error(f"Daftar kabupaten/kota gagal diambil: {e}")
+    sudah_kab = set(df.loc[df["provinsi"] == prov, "kabupaten"]) if not df.empty else set()
+    kab = w2.selectbox("Kabupaten/Kota", ["Semua"] + [f"{n}{' ✓' if n in sudah_kab else ''}" for _, n in kabs],
+                       help="✓ = datanya sudah tersimpan (langsung tampil).").replace(" ✓", "")
+    peta = {n: k for k, n in kabs}
+    if kab != "Semua" and kab not in sudah_kab and kab in peta:
+        with st.spinner(f"Mengambil data {kab}…"):
+            try:
+                baru = K.ambil_kabupaten(peta[kab], prov, kab)
+                K.simpan(K.gabung(df, pd.DataFrame(baru, columns=K.KOLOM)))
+                data.clear()
+                st.rerun()
+            except RuntimeError as e:
+                st.error(f"Gagal mengambil data {kab}: {e}")
+    if kab == "Semua" and kabs:
+        belum = [(k, n) for k, n in kabs if n not in sudah_kab]
+        if belum:
+            if st.button(f"Ambil {len(belum)} kabupaten/kota {prov} yang belum tersimpan", type="primary"):
+                bar = st.progress(0.0, text="Mengambil…")
+                baru, gagal = K.ambil_banyak([(k, prov, n) for k, n in belum],
+                                             progres=lambda i, n_, t: bar.progress(i / n_, text=f"{i}/{n_} · {t}"))
+                K.simpan(K.gabung(df, baru))
+                data.clear()
+                for g in gagal:
+                    st.warning(f"Gagal: {g[0]} ({g[1]})")
+                st.rerun()
 if df.empty:
+    st.info("Pilih provinsi dan kabupaten/kota di atas untuk mulai.")
     st.stop()
 
-# ------------------------------------------------------------------ filter
-c1, c2, c3, c4, c5 = st.columns([3, 2, 2, 1.3, 1.5])
+# ------------------------------------------------------------------ filter & pencarian
+c1, c3, c4, c5 = st.columns([3, 2, 1.3, 1.5])
 q = c1.text_input("Cari nama sekolah / NPSN", placeholder="mis. cibungbulang, SMAN 1, 20231324")
-prov = c2.selectbox("Provinsi", ["Semua"] + sorted(df["provinsi"].unique()))
-d1 = df if prov == "Semua" else df[df["provinsi"] == prov]
-kab = c3.selectbox("Kabupaten/Kota", ["Semua"] + sorted(d1["kabupaten"].unique()))
+hasil = df if semua_data else df[df["provinsi"] == prov]
+if kab != "Semua":
+    hasil = hasil[hasil["kabupaten"] == kab]
+elif semua_data:
+    kb = c3.selectbox("Kabupaten/Kota", ["Semua"] + sorted(hasil["kabupaten"].unique()))
+    if kb != "Semua":
+        hasil = hasil[hasil["kabupaten"] == kb]
 jen = c4.selectbox("Jenjang", ["Semua"] + sorted(df["jenjang"].unique()))
 akr = c5.selectbox("Akreditasi", ["Semua"] + sorted(a for a in df["akreditasi"].unique() if a))
-
-hasil = d1 if kab == "Semua" else d1[d1["kabupaten"] == kab]
 if jen != "Semua":
     hasil = hasil[hasil["jenjang"] == jen]
 if akr != "Semua":

@@ -34,7 +34,7 @@ PROVINSI = {
     "31": "Kepulauan Riau", "32": "Papua Barat", "33": "Sulawesi Barat", "34": "Kalimantan Utara"}
 
 
-def ambil(id_, n, coba=3, jeda=1.5, timeout=60):
+def ambil(id_, n, coba=2, jeda=1.0, timeout=25):
     """Ambil & urai satu respons. Mengembalikan objek JSON (dict/list)."""
     url = BASE.format(id=id_, n=n)
     err = None
@@ -98,24 +98,11 @@ def baris_sekolah(info, prov, kab):
             "rincian": json.dumps(rinci, ensure_ascii=False)}
 
 
-def daftar_provinsi(kode_maks=45, progres=None):
-    """[(kode_provinsi, nama_provinsi, [(kode_kab, nama_kab), ...])] untuk provinsi yang ada datanya."""
-    hasil = []
-    for k in range(1, kode_maks + 1):
-        kode = f"{k:02d}0000"
-        try:
-            j = ambil(kode, 1, coba=2)
-        except RuntimeError:
-            continue
-        data = j.get("data") if isinstance(j, dict) else j
-        if not data:
-            continue
-        kab = [(d["Kode_Kab"], d["Nama_Kab"]) for d in data if "Kode_Kab" in d]
-        if kab:
-            hasil.append((kode, PROVINSI.get(f"{k:02d}", f"Provinsi kode {k:02d}"), kab))
-            if progres:
-                progres(f"Provinsi {hasil[-1][1]}: {len(kab)} kabupaten/kota")
-    return hasil
+def daftar_kab(kode_prov):
+    """[(kode_kab, nama_kab)] untuk satu provinsi (1 permintaan, ringan)."""
+    j = ambil(kode_prov, 1)
+    data = j.get("data") if isinstance(j, dict) else j
+    return [(d["Kode_Kab"], d["Nama_Kab"]) for d in (data or []) if "Kode_Kab" in d]
 
 
 def ambil_kabupaten(kode_kab, prov, nama_kab):
@@ -125,10 +112,8 @@ def ambil_kabupaten(kode_kab, prov, nama_kab):
     return [baris_sekolah(v, prov, nama_kab) for v in j.values() if isinstance(v, dict) and v.get("npsn")]
 
 
-def ambil_semua(kode_provinsi=None, pekerja=4, progres=None):
-    """Ambil seluruh sekolah (atau hanya provinsi tertentu, mis. ['020000']). progres(selesai, total, teks)."""
-    daftar = [p for p in daftar_provinsi() if not kode_provinsi or p[0] in kode_provinsi]
-    tugas = [(kab, prov, nama_kab) for _, prov, kabs in daftar for kab, nama_kab in kabs]
+def ambil_banyak(tugas, pekerja=8, progres=None):
+    """tugas = [(kode_kab, nama_provinsi, nama_kab)]. Berjalan paralel. Mengembalikan (DataFrame, [(nama_kab, pesan_error)])."""
     baris, gagal = [], []
     with ThreadPoolExecutor(max_workers=pekerja) as ex:
         fut = {ex.submit(ambil_kabupaten, *t): t for t in tugas}
@@ -141,6 +126,27 @@ def ambil_semua(kode_provinsi=None, pekerja=4, progres=None):
             if progres:
                 progres(i, len(tugas), t[2])
     return pd.DataFrame(baris, columns=KOLOM), gagal
+
+
+def ambil_semua(kode_provinsi=None, pekerja=8, progres=None):
+    """Seluruh sekolah di provinsi tertentu (mis. ['020000']) atau semua provinsi. Tanpa menebak kode: memakai PROVINSI."""
+    kodes = kode_provinsi or [f"{k}0000" for k in PROVINSI]
+    tugas, gagal = [], []
+    for kode in kodes:
+        nama = PROVINSI.get(kode[:2], f"Provinsi kode {kode[:2]}")
+        try:
+            tugas += [(kab, nama, nk) for kab, nk in daftar_kab(kode)]
+        except RuntimeError as e:
+            gagal.append((nama, str(e)))
+    df, g2 = ambil_banyak(tugas, pekerja, progres)
+    return df, gagal + g2
+
+
+def gabung(lama, baru):
+    """Gabungkan; data baru menggantikan data lama dengan NPSN sama."""
+    if lama is None or lama.empty:
+        return baru
+    return pd.concat([lama, baru], ignore_index=True).drop_duplicates("npsn", keep="last")
 
 
 def simpan(df, path=CSV):
@@ -162,9 +168,8 @@ if __name__ == "__main__":
 
     kode = sys.argv[1:] or None     # contoh: python kuota_data.py 020000 030000
     df, gagal = ambil_semua(kode, progres=lambda i, n, t: print(f"[{i}/{n}] {t}", flush=True))
-    if CSV.exists() and kode:       # gabungkan dengan data lama bila hanya sebagian provinsi
-        df = pd.concat([muat(), df], ignore_index=True)
-    simpan(df)
+    simpan(gabung(muat(), df))
+    df = muat()
     print(f"Tersimpan {len(df)} sekolah ke {CSV}. Gagal: {len(gagal)}")
     for g in gagal:
         print("  gagal:", g)

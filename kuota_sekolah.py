@@ -35,27 +35,40 @@ if df.empty:
 st.caption(f"{len(df):,} sekolah/madrasah di {df['provinsi'].nunique()} wilayah. Sumber: snpmb.id (kuota sekolah SNBP).".replace(",", "."))
 
 # ------------------------------------------------------------------ filter & pencarian
-c1, c2, c3 = st.columns([3, 2, 2])
-q = c1.text_input("Cari nama sekolah / NPSN", placeholder="mis. cibungbulang, SMAN 1, 20231324")
-prov = c2.selectbox("Provinsi", ["Semua"] + sorted(df["provinsi"].unique()))
-d1 = df if prov == "Semua" else df[df["provinsi"] == prov]
-kab = c3.selectbox("Kabupaten/Kota", ["Semua"] + sorted(d1["kabupaten"].unique()))
-c4, c5, c6 = st.columns(3)
-jen = c4.selectbox("Jenjang", ["Semua"] + sorted(df["jenjang"].unique()))
-akr = c5.selectbox("Akreditasi", ["Semua"] + sorted(a for a in df["akreditasi"].unique() if a) + ["(belum ada)"])
-kp = c6.selectbox("Persen kuota", ["Semua"] + sorted(p for p in df["persen_kuota"].unique() if p))
+q = st.text_input("🔍 Cari sekolah", placeholder="Ketik nama sekolah, NPSN, kabupaten, atau provinsi. Contoh: sman 1 cibungbulang",
+                  label_visibility="collapsed")
 
-hasil = d1 if kab == "Semua" else d1[d1["kabupaten"] == kab]
-if jen != "Semua":
-    hasil = hasil[hasil["jenjang"] == jen]
-if akr == "(belum ada)":
-    hasil = hasil[hasil["akreditasi"] == ""]
-elif akr != "Semua":
-    hasil = hasil[hasil["akreditasi"] == akr]
-if kp != "Semua":
-    hasil = hasil[hasil["persen_kuota"] == kp]
+
+@st.cache_data(show_spinner=False)
+def jerami(versi_file):
+    """Teks gabungan per sekolah (nama, NPSN, jenjang, kabupaten, provinsi) untuk pencarian umum."""
+    return (df["nama"] + " " + df["npsn"] + " " + df["jenjang"] + " " + df["kabupaten"] + " " + df["provinsi"]).str.lower()
+
+
+hasil = df
 for kata in q.lower().split():
-    hasil = hasil[hasil["nama"].str.lower().str.contains(kata, regex=False) | (hasil["npsn"] == kata)]
+    hasil = hasil[jerami(K.CSV.stat().st_mtime).loc[hasil.index].str.contains(kata, regex=False)]
+
+with st.expander("Filter tambahan (opsional)"):
+    c2, c3 = st.columns(2)
+    prov = c2.selectbox("Provinsi", ["Semua"] + sorted(hasil["provinsi"].unique()))
+    if prov != "Semua":
+        hasil = hasil[hasil["provinsi"] == prov]
+    kab = c3.selectbox("Kabupaten/Kota", ["Semua"] + sorted(hasil["kabupaten"].unique()))
+    if kab != "Semua":
+        hasil = hasil[hasil["kabupaten"] == kab]
+    c4, c5, c6 = st.columns(3)
+    jen = c4.selectbox("Jenjang", ["Semua"] + sorted(hasil["jenjang"].unique()))
+    akr = c5.selectbox("Akreditasi", ["Semua"] + sorted(a for a in hasil["akreditasi"].unique() if a) + ["(belum ada)"])
+    kp = c6.selectbox("Persen kuota", ["Semua"] + sorted(p for p in hasil["persen_kuota"].unique() if p))
+    if jen != "Semua":
+        hasil = hasil[hasil["jenjang"] == jen]
+    if akr == "(belum ada)":
+        hasil = hasil[hasil["akreditasi"] == ""]
+    elif akr != "Semua":
+        hasil = hasil[hasil["akreditasi"] == akr]
+    if kp != "Semua":
+        hasil = hasil[hasil["persen_kuota"] == kp]
 
 n = len(hasil)
 m1, m2, m3, m4 = st.columns(4)
@@ -79,7 +92,7 @@ if hasil.empty:
     st.stop()
 pilihan = hasil.head(300)
 if n > 300:
-    st.caption("Menampilkan 300 sekolah pertama untuk dipilih; persempit pencarian untuk hasil lain.")
+    st.caption("Menampilkan 300 sekolah pertama untuk dipilih; ketik lebih spesifik untuk hasil lain.")
 idx = st.selectbox("Pilih sekolah", pilihan.index, format_func=lambda i: f"{pilihan.loc[i, 'nama']} · {pilihan.loc[i, 'kabupaten']} · {pilihan.loc[i, 'npsn']}")
 s = pilihan.loc[idx].copy()
 st.markdown(f"**{s['nama']}**  \nNPSN {s['npsn']} · {s['jenjang']} · {s['kabupaten']}, {s['provinsi']}")
